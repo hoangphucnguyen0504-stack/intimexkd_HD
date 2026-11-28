@@ -3,6 +3,7 @@ services:
     environment: &local-data
       INTERNAL_SERVICE_HTTP: "1"
       DATA_DONG_BO_URL: http://datadongbo-api:3200
+      REDIS_URL: redis://hdoi-redis-1:6379
     networks:
       default:
       backend-network:
