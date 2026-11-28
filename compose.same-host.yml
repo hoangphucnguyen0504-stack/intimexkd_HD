@@ -1,0 +1,18 @@
+services:
+  queue-api:
+    environment: &local-data
+      INTERNAL_SERVICE_HTTP: "1"
+      DATA_DONG_BO_URL: http://datadongbo-api:3200
+    networks:
+      default:
+      backend-network:
+        aliases: [queue-api]
+  queue-worker:
+    environment: *local-data
+    extra_hosts:
+      - "intimex.hpqrcntroler.io.vn:host-gateway"
+
+networks:
+  backend-network:
+    external: true
+    name: ${BACKEND_DOCKER_NETWORK:-coolify}

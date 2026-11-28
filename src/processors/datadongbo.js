@@ -1,9 +1,10 @@
 'use strict';
+const { isInternalDataDongBo } = require('../config/internalServiceUrl');
 const {createHash}=require('node:crypto');
 const fault=(code,extra={})=>Object.assign(Error(code),{code,...extra});
 function createDataDongBoProcessor({env=process.env,fetch:fetchImpl=globalThis.fetch}={}){
   let url;try{url=new URL(env.DATA_DONG_BO_URL);if(url.pathname!=='/'||url.username||url.password||url.search||url.hash||
-    (url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))))throw Error();}
+    (url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))&&!isInternalDataDongBo(url,env)))throw Error();}
   catch{throw fault('DATA_DONG_BO_CONFIG');}
   if(!env.DATA_DONG_BO_TOKEN||env.DATA_DONG_BO_TOKEN.length<32||env.DATA_DONG_BO_TOKEN.trim()!==env.DATA_DONG_BO_TOKEN)throw fault('DATA_DONG_BO_CONFIG');
   async function call(path,body){

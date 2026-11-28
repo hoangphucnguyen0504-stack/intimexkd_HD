@@ -1,4 +1,5 @@
 'use strict';
+const { isInternalDataDongBo } = require('../config/internalServiceUrl');
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
 const fault=code=>Object.assign(Error(code),{code});
 const validId=id=>typeof id==='string'&&/^[\w.-]{1,100}$/.test(id)&&id!=='prototype'&&!Object.hasOwn(Object.prototype,id);
@@ -25,7 +26,7 @@ function createCredentialStore({env=process.env,root=env.DRIVE_CREDENTIAL_STORAG
   if(!state.activeId&&initial.clientId&&initial.clientSecret&&initial.refreshToken&&initial.folderId){state.credentials[initial.id]=initial;state.activeId=initial.id;await write(consumer,state);if(reason==='initial'&&!registryManaged)return initial;}
   if(!env.DATA_DONG_BO_URL||!env.DATA_DONG_BO_TOKEN)throw fault('DRIVE_REGISTRY_NOT_CONFIGURED');
   if(!state.pending){state.pending={consumer,currentId:state.activeId||currentId,reason,requestId:crypto.randomUUID()};await write(consumer,state);}
-  let url;try{url=new URL(env.DATA_DONG_BO_URL);if(url.username||url.password||url.search||url.hash||(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))))throw Error();}catch{throw fault('DRIVE_REGISTRY_URL_INVALID');}
+  let url;try{url=new URL(env.DATA_DONG_BO_URL);if(url.username||url.password||url.search||url.hash||(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))&&!isInternalDataDongBo(url,env)))throw Error();}catch{throw fault('DRIVE_REGISTRY_URL_INVALID');}
   let response;try{response=await fetchImpl(url.href.replace(/\/$/,'')+'/v1/drive-credentials/acquire',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Authorization:'Bearer '+env.DATA_DONG_BO_TOKEN},body:JSON.stringify(state.pending),signal:AbortSignal.timeout(20000)});}catch{throw fault('DRIVE_REGISTRY_UNAVAILABLE');}
   let body;try{const limit=32768;let size=0;const chunks=[];if(Number(response.headers?.get?.('content-length'))>limit)throw Error();if(response.body){for await(const chunk of response.body){size+=chunk.length;if(size>limit){await response.body.cancel?.().catch(()=>{});throw Error();}chunks.push(Buffer.from(chunk));}body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}else{body=await response.json();if(Buffer.byteLength(JSON.stringify(body))>limit)throw Error();}}catch{throw fault('DRIVE_REGISTRY_RESPONSE_INVALID');}if(!response.ok){if(body?.code==='DRIVE_CREDENTIALS_EXHAUSTED'){state.blockedId=state.activeId;await write(consumer,state);throw fault('DRIVE_CREDENTIALS_EXHAUSTED');}throw fault('DRIVE_REGISTRY_UNAVAILABLE');}const c=body.credential;
   if(c&&c.clientId==null&&c.clientSecret==null&&c.folderId==null){
