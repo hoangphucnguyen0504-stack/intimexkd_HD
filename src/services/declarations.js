@@ -66,20 +66,23 @@ if (patch.status=='SUCCEEDED' or patch.status=='FAILED') and redis.call('GET',KE
 local value=cjson.encode(r);redis.call('SET',KEYS[1],value);return value`;
 function createDeclarations({redis, config, store}) {
   const base = store.base, record = id => base + 'declaration:' + id;
+  let waitaofSupported = null;
   const idOf = input => input.id ? (/^[a-f0-9]{64}$/.test(input.id) ? input.id : fail('INVALID_DECLARATION', 400)) : (/^[a-f0-9]{64}$/.test(input.key || '') ? input.key : hash(text(input.key, 300)));
   async function health() {
     try {
-      // Independent, fresh read-only probes: overlap transport latency without
-      // caching durability state or moving the write/AOF acknowledgment barrier.
-      const [settings, persistence, command] = await Promise.all([
+      // Cache static Redis COMMAND INFO WAITAOF capability; keep durability config/persistence fresh.
+      const probes = [
         redis.config('GET', 'appendonly', 'appendfsync', 'maxmemory-policy'),
         redis.info('persistence'),
-        redis.call('COMMAND', 'INFO', 'WAITAOF'),
-      ]);
+      ];
+      if (waitaofSupported === null) probes.push(redis.call('COMMAND', 'INFO', 'WAITAOF'));
+      const [settings, persistence, command] = await Promise.all(probes);
       const values = Object.fromEntries(Array.from({length: settings.length / 2}, (_, i) => [settings[i * 2], settings[i * 2 + 1]]));
       const info = Object.fromEntries(String(persistence).split(/\r?\n/).filter(line => line.includes(':')).map(line => { const at = line.indexOf(':'); return [line.slice(0, at), line.slice(at + 1)]; }));
-      const supported = Array.isArray(command?.[0]) && String(command[0][0]).toLowerCase() === 'waitaof';
-      return {version: 1, available: supported && values.appendonly === 'yes' && values.appendfsync === 'always' && values['maxmemory-policy'] === 'noeviction' && info.aof_enabled === '1' && info.aof_last_write_status === 'ok'};
+      if (waitaofSupported === null) {
+        waitaofSupported = Array.isArray(command?.[0]) && String(command[0][0]).toLowerCase() === 'waitaof';
+      }
+      return {version: 1, available: waitaofSupported && values.appendonly === 'yes' && values.appendfsync === 'always' && values['maxmemory-policy'] === 'noeviction' && info.aof_enabled === '1' && info.aof_last_write_status === 'ok'};
     } catch { return {version: 1, available: false}; }
   }
   async function requireDurability() { if (!(await health()).available) fail('DURABLE_DECLARATIONS_UNAVAILABLE'); }

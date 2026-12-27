@@ -141,9 +141,16 @@ function createImages({config, queues = {}, clock = Date.now, drive, sync, logge
     } finally {clearInterval(renew);}
   }
   async function cleanup(m) {
-    if(m.state!=='COMPLETED')return;
+    if(m.state!=='COMPLETED'||m.cleanedAt)return;
     const dir=validate(m.namespace,m.imageId);
-    for(const file of ['image',...Object.keys(m.chunks||{}).map(i=>'chunk-'+i)]) await fs.unlink(path.join(dir,file)).catch(e=>{if(e.code!=='ENOENT')logger.error(JSON.stringify({event:'image-cleanup-pending',imageId:m.imageId}));});
+    let pending=false;
+    for(const file of ['image',...Object.keys(m.chunks||{}).map(i=>'chunk-'+i)]) await fs.unlink(path.join(dir,file)).catch(e=>{if(e.code!=='ENOENT'){pending=true;logger.error(JSON.stringify({event:'image-cleanup-pending',imageId:m.imageId}));}});
+    if(!pending){
+      await locked(m.namespace,m.imageId,async(d,current)=>{
+        if(!current||current.state!=='COMPLETED'||current.cleanedAt)return;
+        current.cleanedAt=clock();await write(d,current);
+      }).catch(()=>{});
+    }
   }
   async function processMetadata({namespace,imageId}) {
     // Idempotent receiver accepts repeated versions; image transfer never depends on metadata availability.
@@ -175,7 +182,7 @@ function createImages({config, queues = {}, clock = Date.now, drive, sync, logge
       if(!/^[a-f0-9]{24,64}$/.test(id))continue;
       try {
         let m=await read(validate(config.namespace,id));if(!m)continue;
-        if(m.state==='COMPLETED'){await cleanup(m);if(m.syncIntent&&!(m.syncNextAttemptAt>clock()))await enqueue(m,'imageMetadata');continue;}
+        if(m.state==='COMPLETED'){if(!m.cleanedAt)await cleanup(m);if(m.syncIntent&&!(m.syncNextAttemptAt>clock()))await enqueue(m,'imageMetadata');continue;}
         if(m.state==='RECEIVING'){
           if(clock()-m.updatedAt>86400000)await locked(config.namespace,id,async(dir,current)=>{
             if(current.state!=='RECEIVING'||clock()-current.updatedAt<=86400000)return;

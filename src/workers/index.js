@@ -11,8 +11,17 @@ function processor({store, execute, queue}) {
   return async (job, token) => {
     const status = (state,error='')=>store.status(job.data,state,error,{token,queueName:job.queueName});
     if (!await store.ready(job.data)) {
-      await status('delayed', 'WAITING_FOR_PREDECESSOR');
-      await job.moveToDelayed(Date.now() + 400, token);
+      const prior = typeof store.get === 'function' ? await store.get(job.data.id) : null;
+      if (prior?.status !== 'delayed' || prior?.error !== 'WAITING_FOR_PREDECESSOR') {
+        await status('delayed', 'WAITING_FOR_PREDECESSOR');
+      }
+      const waitCount = Number(job.data._waitCount || 0) + 1;
+      const delayMs = waitCount <= 3 ? 400 : waitCount <= 8 ? 2000 : 5000;
+      if (waitCount <= 9) {
+        const next = {...job.data, _waitCount: waitCount};
+        await job.updateData(next); job.data = next;
+      }
+      await job.moveToDelayed(Date.now() + delayMs, token);
       throw new DelayedError();
     }
     await status('active');
@@ -106,7 +115,7 @@ async function main() {
   const workers = Object.entries({sheets:guardedSheets, background}).map(([kind, execute]) => {
     const worker = new Worker(kind, processor({store, execute, queue: queues[kind]}), {
       connection: redis, prefix: config.prefix, concurrency: kind === 'sheets' ? sheetsConcurrency : config.concurrency,
-      lockDuration: 180000, stalledInterval: 30000, maxStalledCount: 1,
+      lockDuration: 180000, stalledInterval: 120000, maxStalledCount: 1, drainDelay: 30,
       settings: {backoffStrategy: (attempt, _type, err, job) => retryDelay(attempt, err.retryAfterMs || job?.data.retryAfterMs || 0)}
     });
     worker.on('error', () => console.error(JSON.stringify({event: 'worker-error', queue: kind})));
@@ -130,7 +139,7 @@ async function main() {
   const dispatch = async () => {
     while (!stopped) {
       try {await store.dispatch();} catch {console.error(JSON.stringify({event: 'dispatch-unavailable'}));}
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      await new Promise(resolve => setTimeout(resolve, 3000));
     }
   };
   const loop = dispatch();

@@ -150,6 +150,8 @@ async function main() {
   await waitForRedisReady(redis);
   await redis.ping();
   const server = createApp({config, redis, queues, store}).listen(config.port, '0.0.0.0');
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
   const stop = () => server.close(async () => {
     try {
       await Promise.all(Object.values(queues).map(q => q.close()));
