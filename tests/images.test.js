@@ -118,3 +118,34 @@ test('business callback persists image links before successful acknowledgement',
   const result=await createBackendProcessor(config,response,{images:{links:async(namespace,id,items)=>{assert.equal(namespace,NS);assert.equal(id,ID);assert.equal(items[0].recordId,'one');accepted++;}}})(job);
   assert.equal(result.confirmed,true);assert.equal(accepted,1);
 });
+test('sweep auto-recovers transient FAILED images after cooldown and uploads without duplication',async t=>{
+  let now=100000,uploads=0,exhaust=true;
+  const drive={
+    allocate:async()=>{if(exhaust)throw Object.assign(Error('exhausted'),{code:'DRIVE_CREDENTIALS_EXHAUSTED'});return {fileId:'recovered-id',credentialId:'cred-new'};},
+    upload:async()=>{uploads++;},
+    verify:async()=>{},
+  };
+  const {service,create,jobs}=await setup(t,{drive,clock:()=>now});
+  await service.uploadChunk(NS,ID,chunk(),0);
+  // Exhaust attempts so image transitions to FAILED.
+  for(let i=0;i<10;i++){
+    await service.processUpload({namespace:NS,imageId:ID});
+    const st=await service.get(NS,ID);
+    if(st.state==='FAILED')break;
+    now=st.nextAttemptAt+1;
+  }
+  const failed=await service.get(NS,ID);
+  assert.equal(failed.state,'FAILED');
+  assert.equal(failed.lastError,'DRIVE_CREDENTIALS_EXHAUSTED');
+  // Before cooldown expires, sweep does not re-enqueue.
+  jobs.length=0;await create().sweep();assert.equal(jobs.length,0);
+  // After cooldown + credential recovery, sweep resets to RETRY and worker uploads cleanly.
+  exhaust=false;now+=16*60*1000;
+  jobs.length=0;await create().sweep();assert.equal(jobs.length,1);
+  assert.equal((await service.get(NS,ID)).state,'RETRY');
+  await create().processUpload({namespace:NS,imageId:ID});
+  const done=await service.get(NS,ID);
+  assert.equal(done.state,'COMPLETED');
+  assert.equal(done.fileId,'recovered-id');
+  assert.equal(uploads,1);
+});

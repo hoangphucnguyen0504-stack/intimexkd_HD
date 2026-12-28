@@ -20,6 +20,15 @@ function imageMime(bytes) {
   if (bytes.length >= 12 && bytes.toString('ascii',0,4)==='RIFF' && bytes.toString('ascii',8,12)==='WEBP') return 'image/webp';
   throw fault('INVALID_IMAGE_CONTENT', 400);
 }
+const RECOVERABLE_FAILED_ERRORS = new Set([
+  'DRIVE_CREDENTIALS_EXHAUSTED',
+  'DRIVE_REGISTRY_UNAVAILABLE',
+  'DRIVE_REGISTRY_NOT_CONFIGURED',
+  'IMAGE_DRIVE_FAILED',
+  'IMAGE_DRIVE_NOT_CONFIGURED',
+  'IMAGE_LEASE_LOST',
+]);
+const FAILED_RECOVERY_COOLDOWN_MS = 15 * 60 * 1000;
 function publicImage(m) {
   return {namespace:m.namespace,imageId:m.imageId,state:m.state,source:m.state==='COMPLETED'?'drive':'hdoi',
     fileId:m.state==='COMPLETED'?m.driveFileId:undefined,credentialId:m.credentialId,mime:m.mime,size:m.size,checksum:m.checksum,
@@ -192,7 +201,16 @@ function createImages({config, queues = {}, clock = Date.now, drive, sync, logge
           });
           continue;
         }
-        if(m.state==='FAILED'||m.leaseUntil>clock()||m.nextAttemptAt>clock())continue;
+        if(m.state==='FAILED'){
+          if(!RECOVERABLE_FAILED_ERRORS.has(m.lastError)||clock()-(m.updatedAt||m.holdAt||0)<FAILED_RECOVERY_COOLDOWN_MS)continue;
+          m=await locked(config.namespace,id,async(dir,current)=>{
+            if(!current||current.state!=='FAILED'||!RECOVERABLE_FAILED_ERRORS.has(current.lastError)||clock()-(current.updatedAt||current.holdAt||0)<FAILED_RECOVERY_COOLDOWN_MS)return current;
+            current.state='RETRY';current.attempts=0;current.holdAt=clock();current.nextAttemptAt=clock();current.updatedAt=clock();await write(dir,current);return current;
+          });
+          if(m.state==='RETRY')await enqueue(m);
+          continue;
+        }
+        if(m.leaseUntil>clock()||m.nextAttemptAt>clock())continue;
         if(m.state==='UPLOADING') m=await locked(config.namespace,id,async(dir,current)=>{if(current.leaseUntil>clock())return current;current.state='RETRY';current.leaseUntil=0;delete current.leaseOwner;await write(dir,current);return current;});
         await enqueue(m);
       }catch(error){logger.error(JSON.stringify({event:'image-recovery-pending',imageId:id,code:error.code==='ENOSPC'?'ENOSPC':'IMAGE_RECOVERY_FAILED'}));}
